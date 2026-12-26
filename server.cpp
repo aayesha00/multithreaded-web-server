@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <semaphore.h>
 #include <unistd.h>
 #include <chrono>
 #include <condition_variable>
@@ -26,6 +27,7 @@ vector<Job> jobQueue;           // kept in arrival order
 mutex queueMutex;
 condition_variable queueReady;
 string algorithm = "fcfs";
+sem_t queueSlots;              // free places in the queue
 const double AGING_LIMIT = 10.0;         // seconds
 
 double waited(const Job& job) {
@@ -61,7 +63,7 @@ void readRequest(int client) {
     int priority = 2;                                   // other files
     if (path.find(".html") != string::npos) priority = 1;
     if (path == "/slow") priority = 3;
-
+    sem_wait(&queueSlots);     // wait if the queue is full
     {
         lock_guard<mutex> lock(queueMutex);
         jobQueue.push_back({client, path, size, priority, Clock::now()});
@@ -104,6 +106,7 @@ void workerLoop(int worker) {
             size_t i = pickJob();
             job = jobQueue[i];
             jobQueue.erase(jobQueue.begin() + i);
+            sem_post(&queueSlots);     // one place is free again
         }
         handleJob(job, worker);
         close(job.client);
@@ -133,7 +136,7 @@ int main(int argc, char* argv[]) {
     if (listen(server, 100) < 0) { perror("listen"); return 1; }
     printf("Server is running at http://localhost:8080 (%s, %d workers)\n",
            algorithm.c_str(), count);
-
+    sem_init(&queueSlots, 0, 100);     // queue holds up to 100 requests
     vector<thread> workers;
     for (int i = 1; i <= count; i++) workers.emplace_back(workerLoop, i);
     thread(detectorLoop).detach();
