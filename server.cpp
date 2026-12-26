@@ -9,25 +9,27 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "deadlock.h"
+using namespace std;
 
-using Clock = std::chrono::steady_clock;
+using Clock = chrono::steady_clock;
 
 struct Job {
     int client;
-    std::string path;
+    string path;
     long size;                  // used by SJF
     int priority;               // 1 = highest
     Clock::time_point arrival;  // used for waiting time and aging
 };
 
-std::vector<Job> jobQueue;               // kept in arrival order
-std::mutex queueMutex;
-std::condition_variable queueReady;
-std::string algorithm = "fcfs";
+vector<Job> jobQueue;           // kept in arrival order
+mutex queueMutex;
+condition_variable queueReady;
+string algorithm = "fcfs";
 const double AGING_LIMIT = 10.0;         // seconds
 
 double waited(const Job& job) {
-    return std::chrono::duration<double>(Clock::now() - job.arrival).count();
+    return chrono::duration<double>(Clock::now() - job.arrival).count();
 }
 
 // Scheduler: returns the index of the next job (call with the lock held)
@@ -48,20 +50,20 @@ void readRequest(int client) {
     char buffer[4096] = {0};
     if (read(client, buffer, sizeof(buffer) - 1) <= 0) { close(client); return; }
 
-    std::istringstream request(buffer);
-    std::string method, path;
+    istringstream request(buffer);
+    string method, path;
     request >> method >> path;
     if (path == "/") path = "/index.html";
 
-    std::ifstream file("www" + path, std::ios::binary | std::ios::ate);
+    ifstream file("www" + path, ios::binary | ios::ate);
     long size = file ? (long)file.tellg() : 0;
 
     int priority = 2;                                   // other files
-    if (path.find(".html") != std::string::npos) priority = 1;
+    if (path.find(".html") != string::npos) priority = 1;
     if (path == "/slow") priority = 3;
 
     {
-        std::lock_guard<std::mutex> lock(queueMutex);
+        lock_guard<mutex> lock(queueMutex);
         jobQueue.push_back({client, path, size, priority, Clock::now()});
         printf("Queued: %s (size %ld, priority %d)\n", path.c_str(), size, priority);
     }
@@ -71,12 +73,14 @@ void readRequest(int client) {
 void handleJob(const Job& job, int worker) {
     printf("Worker %d started: %s (waited %.1f s)\n", worker, job.path.c_str(), waited(job));
     if (job.path == "/slow") sleep(5);                  // demo: a long request
+    if (job.path == "/deadlock1") useTwoFiles(worker, 0, 1);  // A then B
+    if (job.path == "/deadlock2") useTwoFiles(worker, 1, 0);  // B then A
 
-    std::string status = "200 OK", body;
-    std::ifstream file("www" + job.path, std::ios::binary);
+    string status = "200 OK", body;
+    ifstream file("www" + job.path, ios::binary);
 
-    if (job.path.find("..") == std::string::npos && file) {
-        std::ostringstream content;
+    if (job.path.find("..") == string::npos && file) {
+        ostringstream content;
         content << file.rdbuf();
         body = content.str();
     } else {
@@ -84,9 +88,9 @@ void handleJob(const Job& job, int worker) {
         body = "<h1>404 - File Not Found</h1>";
     }
 
-    std::string reply = "HTTP/1.1 " + status + "\r\nContent-Type: text/html\r\n"
-                        "Content-Length: " + std::to_string(body.size()) +
-                        "\r\nConnection: close\r\n\r\n" + body;
+    string reply = "HTTP/1.1 " + status + "\r\nContent-Type: text/html\r\n"
+                   "Content-Length: " + to_string(body.size()) +
+                   "\r\nConnection: close\r\n\r\n" + body;
     send(job.client, reply.c_str(), reply.size(), MSG_NOSIGNAL);
     printf("Worker %d finished: %s\n", worker, job.path.c_str());
 }
@@ -95,7 +99,7 @@ void workerLoop(int worker) {
     while (true) {
         Job job;
         {
-            std::unique_lock<std::mutex> lock(queueMutex);
+            unique_lock<mutex> lock(queueMutex);
             queueReady.wait(lock, [] { return !jobQueue.empty(); });
             size_t i = pickJob();
             job = jobQueue[i];
@@ -110,7 +114,7 @@ void workerLoop(int worker) {
 int main(int argc, char* argv[]) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc > 1) algorithm = argv[1];
-    int count = argc > 2 ? std::stoi(argv[2]) : 4;
+    int count = argc > 2 ? stoi(argv[2]) : 4;
     if ((algorithm != "fcfs" && algorithm != "sjf" && algorithm != "priority") || count < 1) {
         puts("Usage: ./server [fcfs|sjf|priority] [workers]");
         return 1;
@@ -125,16 +129,17 @@ int main(int argc, char* argv[]) {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(8080);
 
-    if (bind(server, (sockaddr*)&addr, sizeof(addr)) < 0) { perror("bind"); return 1; }
+    if (::bind(server, (sockaddr*)&addr, sizeof(addr)) < 0) { perror("bind"); return 1; }
     if (listen(server, 100) < 0) { perror("listen"); return 1; }
     printf("Server is running at http://localhost:8080 (%s, %d workers)\n",
            algorithm.c_str(), count);
 
-    std::vector<std::thread> workers;
+    vector<thread> workers;
     for (int i = 1; i <= count; i++) workers.emplace_back(workerLoop, i);
+    thread(detectorLoop).detach();
 
     while (true) {
         int client = accept(server, nullptr, nullptr);
-        if (client >= 0) std::thread(readRequest, client).detach();
+        if (client >= 0) thread(readRequest, client).detach();
     }
 }
