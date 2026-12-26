@@ -75,7 +75,7 @@ void handleJob(const Job& job, int worker) {
     if (job.path == "/slow") sleep(5);                  // demo: a long request
     if (job.path == "/deadlock1") useTwoFiles(worker, 0, 1);  // A then B
     if (job.path == "/deadlock2") useTwoFiles(worker, 1, 0);  // B then A
-
+    usleep(job.size);                                   // simulated disk delay: 1 us per byte
     string status = "200 OK", body;
     ifstream file("www" + job.path, ios::binary);
 
